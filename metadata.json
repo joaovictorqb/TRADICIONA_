@@ -1,0 +1,6 @@
+{
+  "name": "Central de Pedidos Delivery",
+  "description": "Painel centralizado e operacional para restaurantes e food service integrando WhatsApp, iFood, 99Food e Aiqfome com Supabase PostgreSQL, Kanban em tempo real, expedição e impressão térmica ESC/POS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,277 @@
+// Prisma Schema for Central de Pedidos Delivery (PostgreSQL / Supabase)
+// Supports iFood, 99Food, Aiqfome, Balcão and WhatsApp Official Order Ingestion
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum Platform {
+  IFOOD
+  NINE_NINE_FOOD
+  AIQFOME
+  BALCAO
+  WHATSAPP
+}
+
+enum OrderStatus {
+  NOVO
+  EM_PREPARACAO
+  PRONTO
+  EXPEDICAO
+  FINALIZADO
+  CANCELADO
+  REJEITADO
+  ERRO_INTEGRACAO
+}
+
+enum PaymentMethod {
+  CARTAO_CREDITO
+  CARTAO_DEBITO
+  PIX
+  DINHEIRO
+  VALE_REFEICAO
+  OUTRO
+}
+
+enum PaymentStatus {
+  ONLINE
+  PAGO_NO_LOCAL
+  PENDENTE
+  ESTORNADO
+}
+
+enum DeliveryType {
+  DELIVERY_PROPRIO
+  DELIVERY_PARCEIRO
+  RETIRADA
+  CONSUMO_LOCAL
+}
+
+enum LogLevel {
+  INFO
+  WARN
+  ERROR
+}
+
+enum LogCategory {
+  WEBHOOK
+  POLLING
+  PRINT
+  STATUS_CHANGE
+  OAUTH
+  WHATSAPP
+  GENERAL
+}
+
+model Order {
+  id                    String             @id @default(cuid())
+  externalOrderId       String
+  platform              Platform
+  orderNumber           String             // e.g. "4920" ou "#4920"
+  commandNumber         String             // e.g. "C-01", "C-02"
+  displayId             String             // e.g. "WHATSAPP #4920"
+  status                OrderStatus        @default(NOVO)
+  
+  // Financials
+  subtotal              Decimal            @db.Decimal(10, 2)
+  deliveryFee           Decimal            @default(0.00) @db.Decimal(10, 2)
+  discount              Decimal            @default(0.00) @db.Decimal(10, 2)
+  total                 Decimal            @db.Decimal(10, 2)
+  
+  // Logistics & Modes
+  deliveryType          DeliveryType       @default(DELIVERY_PROPRIO)
+  notes                 String?            @db.Text
+  internalNotes         String?            @db.Text
+  cancellationReason    String?            @db.Text
+  ackConfirmed          Boolean            @default(false)
+  isPrinted             Boolean            @default(false)
+  printStatus           String?            @default("PENDING") // PENDING | SUCCESS | FAILED
+  rawPayload            Json?
+
+  // Timestamps
+  createdAt             DateTime           @default(now())
+  updatedAt             DateTime           @updatedAt
+  preparationStartedAt  DateTime?
+  readyAt               DateTime?
+  dispatchedAt          DateTime?
+  finishedAt            DateTime?
+  cancelledAt           DateTime?
+
+  // Relations
+  customer              Customer           @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  customerId            String
+  address               Address?           @relation(fields: [addressId], references: [id], onDelete: SetNull)
+  addressId             String?
+  payment               Payment            @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  paymentId             String             @unique
+  courier               Courier?           @relation(fields: [courierId], references: [id], onDelete: SetNull)
+  courierId             String?
+  
+  items                 OrderItem[]
+  statusHistory         StatusTransition[]
+  printHistory          PrintLog[]
+
+  // Indexes for high throughput real-time queries & idempotency
+  @@unique([platform, externalOrderId], name: "platform_externalOrderId_unique")
+  @@index([status, createdAt])
+  @@index([platform, createdAt])
+  @@index([commandNumber])
+  @@index([createdAt])
+  @@map("orders")
+}
+
+model Customer {
+  id            String    @id @default(cuid())
+  name          String
+  phone         String
+  document      String?
+  email         String?
+  deliveryNotes String?   @db.Text
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  orders        Order[]
+
+  @@index([phone])
+  @@map("customers")
+}
+
+model Address {
+  id               String   @id @default(cuid())
+  street           String
+  number           String
+  complement       String?
+  neighborhood     String
+  city             String
+  state            String
+  postalCode       String
+  reference        String?
+  formattedAddress String   @db.Text
+
+  orders           Order[]
+
+  @@map("addresses")
+}
+
+model Payment {
+  id           String        @id @default(cuid())
+  method       PaymentMethod
+  methodLabel  String
+  status       PaymentStatus @default(PENDENTE)
+  changeFor    Decimal?      @db.Decimal(10, 2)
+  isPrepaid    Boolean       @default(false)
+
+  order        Order?
+
+  @@map("payments")
+}
+
+model Courier {
+  id          String   @id @default(cuid())
+  name        String?
+  phone       String?
+  vehicleType String?  // MOTO | CARRO | BICICLETA | A_PE
+  plate       String?
+  pickupCode  String?
+
+  orders      Order[]
+
+  @@map("couriers")
+}
+
+model OrderItem {
+  id         String            @id @default(cuid())
+  orderId    String
+  name       String
+  quantity   Int               @default(1)
+  unitPrice  Decimal           @db.Decimal(10, 2)
+  totalPrice Decimal           @db.Decimal(10, 2)
+  notes      String?           @db.Text
+  
+  order      Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  options    OrderItemOption[]
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+model OrderItemOption {
+  id          String    @id @default(cuid())
+  orderItemId String
+  name        String
+  quantity    Int       @default(1)
+  price       Decimal   @default(0.00) @db.Decimal(10, 2)
+
+  orderItem   OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+
+  @@index([orderItemId])
+  @@map("order_item_options")
+}
+
+model StatusTransition {
+  id        String      @id @default(cuid())
+  orderId   String
+  status    OrderStatus
+  timestamp DateTime    @default(now())
+  actor     String      // OPERADOR | SISTEMA | IFOOD_SYNC | WHATSAPP_BOT
+  note      String?     @db.Text
+
+  order     Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, timestamp])
+  @@map("status_transitions")
+}
+
+model PrintLog {
+  id            String   @id @default(cuid())
+  orderId       String
+  timestamp     DateTime @default(now())
+  printerName   String?
+  paperWidth    String   // 58mm | 80mm
+  copies        Int      @default(1)
+  triggeredBy   String   // AUTO | MANUAL
+  targetSection String   // TODOS | COZINHA | EXPEDICAO | CLIENTE
+
+  order         Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@map("print_logs")
+}
+
+model SystemLog {
+  id         String      @id @default(cuid())
+  timestamp  DateTime    @default(now())
+  level      LogLevel    @default(INFO)
+  platform   Platform?
+  category   LogCategory @default(GENERAL)
+  message    String      @db.Text
+  details    Json?
+  errorStack String?     @db.Text
+
+  @@index([level, timestamp])
+  @@index([category, timestamp])
+  @@map("system_logs")
+}
+
+model SystemSettings {
+  id                     String   @id @default("default-settings")
+  restaurantName         String   @default("Central de Pedidos Delivery")
+  restaurantDocument     String?
+  restaurantPhone        String?
+  restaurantAddress      String?
+  soundAlertsEnabled     Boolean  @default(true)
+  soundVolume            Float    @default(0.8)
+  fallbackPollingActive  Boolean  @default(true)
+  integrationsConfig     Json     // Configurações dos marketplaces e WhatsApp
+  printingConfig         Json     // Configurações de impressão térmica
+  whatsappConfig         Json     // Configurações do Gateway WhatsApp
+  updatedAt              DateTime @updatedAt
+
+  @@map("system_settings")
+}
